@@ -1,0 +1,90 @@
+# M-TEC Energy Butler GEN3 – minimale Modbus-Anbindung für die Notstrom-Reserve
+#
+# Nur nötig, wenn du den Wechselrichter noch NICHT per Modbus in Home Assistant hast.
+# Hast du schon einen Modbus-Hub für den M-Tec, lege KEINEN zweiten an (der Wechselrichter
+# verträgt meist nur eine Verbindung), sondern übernimm die sechs Sensoren unten in deinen Hub
+# und trage dessen Namen in mtec_steuerung.yaml bei "hub:" ein.
+#
+# Registerangaben: "GEN3-M-TEC Hybrid Inverter MODBUS RTU Protocol" (Version 00.04).
+
+modbus:
+  - name: mtec                     # Hub-Name, wird in mtec_steuerung.yaml verwendet
+    # Modbus-RTU über TCP-Gateway/Dongle. Bei einem echten Modbus-TCP-Gateway "tcp" verwenden.
+    type: rtuovertcp
+    host: 192.168.1.100            # ANPASSEN: IP des Wechselrichters bzw. Gateways
+    port: 502                      # ANPASSEN: je nach Gateway z. B. 502 oder 5743
+    delay: 0
+    timeout: 5
+
+    sensors:
+      - name: MTec Ladezustand der Batterie        # 33000, SOC in 0,01 %
+        unique_id: mtec_nr_state_of_charge
+        slave: 252                                 # Standard-Adresse des GEN3
+        address: 33000
+        input_type: holding
+        data_type: uint16
+        scale: 0.01
+        precision: 2
+        unit_of_measurement: "%"
+        device_class: battery
+        state_class: measurement
+        scan_interval: 60
+
+      - name: MTec Entladegrenze am Netz           # 52503, On-Grid-Battery-End-SOC in 0,1 %
+        unique_id: mtec_nr_on_grid_battery_end_soc
+        slave: 252
+        address: 52503
+        input_type: holding
+        data_type: uint16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "%"
+        scan_interval: 60
+
+      - name: MTec Betriebsart roh                 # 50000: 257 Allgemein, 258 Spar, 259 USV, 771 Manuell (EMS)
+        unique_id: mtec_nr_working_mode_setting
+        slave: 252
+        address: 50000
+        input_type: holding
+        data_type: uint16
+        scan_interval: 60
+
+      # EMS-Sollwerte, nur wirksam in Betriebsart 771 "Manueller Modus". Register in 0,01 kW.
+      - name: MTec EMS Batterieleistung Soll roh   # 50207, negativ = laden
+        unique_id: mtec_nr_ems_battery_power_setting
+        slave: 252
+        address: 50207
+        input_type: holding
+        data_type: int16
+        scale: 10
+        precision: 0
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        scan_interval: 60
+
+      - name: MTec EMS AC-Obergrenze roh           # 50208, max. Einspeisung des WR
+        unique_id: mtec_nr_ems_ac_upper_limit
+        slave: 252
+        address: 50208
+        input_type: holding
+        data_type: int16
+        scale: 10
+        precision: 0
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        scan_interval: 60
+
+      - name: MTec EMS AC-Untergrenze roh          # 50209, negativ = max. Netzbezug des WR
+        unique_id: mtec_nr_ems_ac_lower_limit
+        slave: 252
+        address: 50209
+        input_type: holding
+        data_type: int16
+        scale: 10
+        precision: 0
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        scan_interval: 60

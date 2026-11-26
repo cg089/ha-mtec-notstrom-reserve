@@ -1,0 +1,90 @@
+# Abschnitt für ein Dashboard im "Abschnitte"-Layout (sections).
+# Dashboard bearbeiten → Abschnitt hinzufügen → ⋮ → "Im Code-Editor bearbeiten" → einfügen.
+type: grid
+column_span: 2
+cards:
+  - type: heading
+    heading: Notstrom-Reserve
+    icon: mdi:shield-sun
+  - type: tile
+    entity: input_boolean.mtec_notstrom_reserve_automatisch
+    name: Automatik
+    features: [{type: toggle}]
+    grid_options: {columns: 6}
+  - type: tile
+    entity: input_boolean.mtec_reserve_aus_dem_netz_laden
+    name: Aus dem Netz laden
+    features: [{type: toggle}]
+    grid_options: {columns: 6}
+  - type: tile
+    entity: sensor.mtec_pv_prognose_naechster_ladetag
+    name: PV-Prognose Ladetag
+    grid_options: {columns: 4}
+  - type: tile
+    entity: sensor.mtec_erwartete_speicherladung
+    name: Erwartete Ladung
+    grid_options: {columns: 4}
+  - type: tile
+    entity: sensor.mtec_ziel_entladegrenze
+    name: Ziel-Entladegrenze
+    grid_options: {columns: 4}
+  - type: markdown
+    grid_options: {columns: 12}
+    content: |-
+      {{ state_attr('sensor.mtec_ziel_entladegrenze', 'grund') }}
+
+      Entladegrenze aktuell: **{{ states('number.mtec_entladegrenze_am_netz_einstellung') | int(0) }} %** · Ladezustand **{{ states('sensor.mtec_ladezustand_der_batterie') | round(0) }} %**{% if is_state('input_boolean.mtec_netzladen_aktiv', 'on') %} · ⚡ **lädt gerade aus dem Netz**{% endif %}
+
+      <small>Quelle: {{ state_attr('sensor.mtec_pv_prognose_naechster_ladetag', 'quelle') }} · pessimistisch {{ state_attr('sensor.mtec_pv_prognose_naechster_ladetag', 'pessimistisch') }} kWh</small>
+  - type: history-graph
+    title: Ladezustand 48 h
+    hours_to_show: 48
+    grid_options: {columns: full}
+    entities:
+      - entity: sensor.mtec_ladezustand_der_batterie
+        name: SOC
+      - entity: number.mtec_entladegrenze_am_netz_einstellung
+        name: Entladegrenze
+      - entity: sensor.mtec_ziel_entladegrenze
+        name: Ziel-Entladegrenze
+  - type: entities
+    title: Einstellungen
+    grid_options: {columns: 12}
+    entities:
+      - entity: input_number.mtec_speicherkapazitaet
+        name: Speicherkapazität
+      - entity: input_number.mtec_notstrom_reserve_soc
+        name: Halten auf
+      - entity: input_number.mtec_normale_entladegrenze
+        name: Normale Entladegrenze
+      - entity: input_number.mtec_verbrauch_tagsuber
+        name: Verbrauch tagsüber (vor Speicherladung)
+      - entity: input_number.mtec_netzladen_bis_soc
+        name: Netzladen bis
+      - entity: input_number.mtec_netzladeleistung
+        name: Netzladeleistung
+      - entity: automation.mtec_notstrom_reserve
+        name: Automation Reserve
+      - entity: automation.mtec_reserve_aus_dem_netz_laden
+        name: Automation Netzladen
+  - type: markdown
+    grid_options: {columns: 12}
+    content: |-
+      ### So funktioniert's
+
+      **Automatik** (normal immer an)
+      - Schaut auf die PV-Prognose für den nächsten Ladetag (vor 12 Uhr heute, danach morgen).
+      - *Erwartete Ladung* = Prognose − *Verbrauch tagsüber*.
+      - Reicht die PV nicht zum Laden → Speicher wird auf **Halten auf** gehalten.
+      - Reicht sie → er darf nur so weit entladen, wie die PV ihn wieder füllt.
+      - Die Entladegrenze steigt nie über den aktuellen SOC: Es wird nur festgehalten, was schon drin ist.
+      - Aus → Entladegrenze zurück auf *Normale Entladegrenze*.
+
+      **Aus dem Netz laden** (optional)
+      - Nur 0–6 Uhr, nur wenn der kommende Tag ein Halte-Tag ist.
+      - Lädt mit *Netzladeleistung* bis *Netzladen bis* (Manueller Modus), danach automatisch zurück in den Allgemeinen Modus.
+      - Kostet Netzstrom, aber meist nur einmal zu Beginn einer trüben Phase.
+
+      **Feinjustieren**
+      - Bleibt der Speicher trotz Prognose leer → *Verbrauch tagsüber* erhöhen.
+      - Wird er gehalten, obwohl er voll geworden wäre → Wert senken.

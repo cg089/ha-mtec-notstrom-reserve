@@ -1,0 +1,109 @@
+# M-TEC Energy Butler GEN3 – Steuer-Entitäten (schreiben per modbus.write_register)
+#
+# Der angezeigte Zustand kommt immer aus dem Register; ein Wechsel schreibt das Register
+# und liest es nach 2 s neu ein.
+#
+# Voraussetzungen (siehe mtec_modbus_minimal.yaml):
+#   sensor.mtec_betriebsart_roh               (Register 50000)
+#   sensor.mtec_entladegrenze_am_netz         (Register 52503)
+#   sensor.mtec_ems_batterieleistung_soll_roh (Register 50207)
+#   sensor.mtec_ems_ac_obergrenze_roh         (Register 50208)
+#   sensor.mtec_ems_ac_untergrenze_roh        (Register 50209)
+#
+# ANPASSEN, falls dein Modbus-Hub anders heißt oder der WR eine andere Slave-Adresse hat:
+#   hub: mtec / slave: 252  (kommt unten mehrfach vor)
+
+template:
+  - select:
+      - name: "MTec Betriebsmodus"
+        unique_id: mtec_nr_betriebsmodus
+        default_entity_id: select.mtec_betriebsmodus
+        icon: mdi:cog-transfer
+        state: >
+          {{ {'257': 'Allgemeiner Modus', '258': 'Sparmodus', '259': 'USV-Modus',
+              '771': 'Manueller Modus'}.get(states('sensor.mtec_betriebsart_roh') | int(0) | string, 'Allgemeiner Modus') }}
+        options: "{{ ['Allgemeiner Modus', 'Sparmodus', 'USV-Modus', 'Manueller Modus'] }}"
+        availability: "{{ has_value('sensor.mtec_betriebsart_roh') }}"
+        select_option:
+          - action: modbus.write_register
+            data:
+              hub: mtec
+              slave: 252
+              address: 50000
+              value: >
+                {{ {'Allgemeiner Modus': 257, 'Sparmodus': 258, 'USV-Modus': 259, 'Manueller Modus': 771}[option] }}
+          - delay: 2
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.mtec_betriebsart_roh
+
+  - number:
+      - name: "MTec Entladegrenze am Netz Einstellung"
+        unique_id: mtec_nr_entladegrenze_am_netz_einstellung
+        default_entity_id: number.mtec_entladegrenze_am_netz_einstellung
+        icon: mdi:battery-lock
+        unit_of_measurement: "%"
+        min: 5
+        max: 100
+        step: 1
+        state: "{{ states('sensor.mtec_entladegrenze_am_netz') | float(0) | round(0) }}"
+        availability: "{{ has_value('sensor.mtec_entladegrenze_am_netz') }}"
+        set_value:
+          - action: modbus.write_register
+            data: {hub: mtec, slave: 252, address: 52503, value: "{{ (value * 10) | int }}"}
+          - delay: 2
+          - action: homeassistant.update_entity
+            target: {entity_id: sensor.mtec_entladegrenze_am_netz}
+
+      # Nur im "Manueller Modus" (771) wirksam. Register in 0,01 kW, negative Werte als Zweierkomplement.
+      - name: "MTec Batterieleistung Soll"
+        unique_id: mtec_nr_batterieleistung_soll
+        default_entity_id: number.mtec_batterieleistung_soll
+        icon: mdi:battery-charging-wireless
+        unit_of_measurement: "W"
+        min: -12000
+        max: 12000
+        step: 100
+        state: "{{ states('sensor.mtec_ems_batterieleistung_soll_roh') | float(0) }}"
+        availability: "{{ has_value('sensor.mtec_ems_batterieleistung_soll_roh') }}"
+        set_value:
+          - action: modbus.write_register
+            data: {hub: mtec, slave: 252, address: 50207, value: "{% set r = (value / 10) | int %}{{ r if r >= 0 else 65536 + r }}"}
+          - delay: 2
+          - action: homeassistant.update_entity
+            target: {entity_id: sensor.mtec_ems_batterieleistung_soll_roh}
+
+      - name: "MTec max. Einspeisung WR"
+        unique_id: mtec_nr_ems_ac_obergrenze
+        default_entity_id: number.mtec_max_einspeisung_wr
+        icon: mdi:transmission-tower-export
+        unit_of_measurement: "W"
+        min: -12000
+        max: 12000
+        step: 100
+        state: "{{ states('sensor.mtec_ems_ac_obergrenze_roh') | float(0) }}"
+        availability: "{{ has_value('sensor.mtec_ems_ac_obergrenze_roh') }}"
+        set_value:
+          - action: modbus.write_register
+            data: {hub: mtec, slave: 252, address: 50208, value: "{% set r = (value / 10) | int %}{{ r if r >= 0 else 65536 + r }}"}
+          - delay: 2
+          - action: homeassistant.update_entity
+            target: {entity_id: sensor.mtec_ems_ac_obergrenze_roh}
+
+      # Untergrenze der WR-Leistung; negativ = Netzbezug, z. B. -3000 = höchstens 3 kW aus dem Netz
+      - name: "MTec max. Netzbezug WR"
+        unique_id: mtec_nr_ems_ac_untergrenze
+        default_entity_id: number.mtec_max_netzbezug_wr
+        icon: mdi:transmission-tower-import
+        unit_of_measurement: "W"
+        min: -12000
+        max: 12000
+        step: 100
+        state: "{{ states('sensor.mtec_ems_ac_untergrenze_roh') | float(0) }}"
+        availability: "{{ has_value('sensor.mtec_ems_ac_untergrenze_roh') }}"
+        set_value:
+          - action: modbus.write_register
+            data: {hub: mtec, slave: 252, address: 50209, value: "{% set r = (value / 10) | int %}{{ r if r >= 0 else 65536 + r }}"}
+          - delay: 2
+          - action: homeassistant.update_entity
+            target: {entity_id: sensor.mtec_ems_ac_untergrenze_roh}

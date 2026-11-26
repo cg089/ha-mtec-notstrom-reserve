@@ -1,0 +1,332 @@
+# M-TEC Notstrom-Reserve nach PV-Prognose
+#
+# Hält den Speicher als Notstromreserve, wenn der nächste PV-Tag ihn ohnehin nicht laden würde,
+# und lässt ihn nur so weit entladen, wie die PV ihn am nächsten Tag wieder füllt.
+# Optional lädt er in trüben Nächten aus dem Netz nach.
+#
+# Benötigt (siehe README):
+#   sensor.mtec_ladezustand_der_batterie           SOC in %
+#   number.mtec_entladegrenze_am_netz_einstellung  Entladegrenze am Netz (Register 52503)
+#   select.mtec_betriebsmodus                      "Allgemeiner Modus" / "Manueller Modus"
+#   number.mtec_batterieleistung_soll, number.mtec_max_einspeisung_wr, number.mtec_max_netzbezug_wr
+#   PV-Prognose: Solcast (HACS) oder Forecast.Solar (Core-Integration)
+
+# ---------------------------------------------------------------------------
+# Einstellungen
+# ---------------------------------------------------------------------------
+input_boolean:
+  mtec_notstrom_reserve_automatisch:
+    name: MTec Notstrom-Reserve automatisch
+    icon: mdi:shield-sun
+  mtec_reserve_aus_dem_netz_laden:
+    name: MTec Reserve aus dem Netz laden
+    icon: mdi:transmission-tower-import
+  mtec_netzladen_aktiv:
+    # Merker: Die Netzlade-Automation hat den Modus umgestellt. Nicht von Hand schalten.
+    name: MTec Netzladen aktiv
+    icon: mdi:battery-charging-high
+
+input_number:
+  mtec_speicherkapazitaet:
+    name: MTec Speicherkapazität
+    min: 3
+    max: 60
+    step: 0.1
+    mode: box
+    unit_of_measurement: kWh
+    icon: mdi:home-battery
+  mtec_notstrom_reserve_soc:
+    name: MTec Notstrom-Reserve SOC
+    min: 50
+    max: 100
+    step: 5
+    unit_of_measurement: "%"
+    icon: mdi:battery-lock
+  mtec_normale_entladegrenze:
+    name: MTec normale Entladegrenze
+    min: 10
+    max: 50
+    step: 5
+    unit_of_measurement: "%"
+    icon: mdi:battery-low
+  mtec_verbrauch_tagsuber:
+    name: MTec Verbrauch tagsüber
+    min: 0
+    max: 40
+    step: 1
+    mode: box
+    unit_of_measurement: kWh
+    icon: mdi:home-lightning-bolt
+  mtec_netzladen_bis_soc:
+    name: MTec Netzladen bis SOC
+    min: 20
+    max: 100
+    step: 5
+    unit_of_measurement: "%"
+    icon: mdi:battery-charging-50
+  mtec_netzladeleistung:
+    name: MTec Netzladeleistung
+    min: 500
+    max: 6000
+    step: 100
+    mode: box
+    unit_of_measurement: W
+    icon: mdi:flash
+
+# Einmal nach der Installation ausführen: setzt sinnvolle Startwerte.
+script:
+  mtec_notstrom_standardwerte:
+    alias: "MTec Notstrom-Reserve: Standardwerte setzen"
+    icon: mdi:restore
+    sequence:
+      - action: input_number.set_value
+        target: {entity_id: input_number.mtec_speicherkapazitaet}
+        data: {value: 10}      # ANPASSEN: nutzbare Speicherkapazität in kWh
+      - action: input_number.set_value
+        target: {entity_id: input_number.mtec_notstrom_reserve_soc}
+        data: {value: 90}
+      - action: input_number.set_value
+        target: {entity_id: input_number.mtec_normale_entladegrenze}
+        data: {value: 20}
+      - action: input_number.set_value
+        target: {entity_id: input_number.mtec_verbrauch_tagsuber}
+        data: {value: 15}
+      - action: input_number.set_value
+        target: {entity_id: input_number.mtec_netzladen_bis_soc}
+        data: {value: 50}
+      - action: input_number.set_value
+        target: {entity_id: input_number.mtec_netzladeleistung}
+        data: {value: 3000}
+
+# ---------------------------------------------------------------------------
+# Sensoren
+# ---------------------------------------------------------------------------
+template:
+  - sensor:
+      - name: "MTec PV-Prognose nächster Ladetag"
+        # Vor 12 Uhr zählt der heutige Tag, danach der morgige.
+        # Es wird die erste verfügbare Quelle aus der Liste genommen (ANPASSEN, falls deine
+        # Entitäten anders heißen; Solcast benennt sie je nach HA-Sprache deutsch oder englisch).
+        unique_id: mtec_pv_prognose_naechster_ladetag
+        default_entity_id: sensor.mtec_pv_prognose_naechster_ladetag
+        icon: mdi:solar-power-variant
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state: >
+          {% set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
+             if now().hour < 12 else
+             ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] %}
+          {% set q = quellen | select('has_value') | list %}
+          {{ states(q[0]) | float(0) | round(1) if q else none }}
+        availability: >
+          {% set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
+             if now().hour < 12 else
+             ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] %}
+          {{ quellen | select('has_value') | list | count > 0 }}
+        attributes:
+          tag: "{{ 'heute' if now().hour < 12 else 'morgen' }}"
+          quelle: >
+            {% set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
+               if now().hour < 12 else
+               ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] %}
+            {{ (quellen | select('has_value') | list + ['keine']) | first }}
+          pessimistisch: >
+            {% set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
+               if now().hour < 12 else
+               ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] %}
+            {% set q = quellen | select('has_value') | list %}
+            {{ state_attr(q[0], 'estimate10') if q else none }}
+
+      - name: "MTec erwartete Speicherladung"
+        # PV-Prognose abzüglich Verbrauch tagsüber, höchstens die Speichergröße
+        unique_id: mtec_erwartete_speicherladung
+        default_entity_id: sensor.mtec_erwartete_speicherladung
+        icon: mdi:battery-arrow-up
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state: >
+          {% set p = states('sensor.mtec_pv_prognose_naechster_ladetag') | float(0) %}
+          {% set v = states('input_number.mtec_verbrauch_tagsuber') | float(15) %}
+          {% set kap = states('input_number.mtec_speicherkapazitaet') | float(10) %}
+          {{ [[p - v, 0] | max, kap] | min | round(1) }}
+        availability: "{{ has_value('sensor.mtec_pv_prognose_naechster_ladetag') }}"
+
+      - name: "MTec Ziel-Entladegrenze"
+        # So weit darf der Speicher entladen werden, dass die erwartete PV-Ladung ihn wieder füllt.
+        unique_id: mtec_ziel_entladegrenze
+        default_entity_id: sensor.mtec_ziel_entladegrenze
+        icon: mdi:battery-lock
+        unit_of_measurement: "%"
+        state: >
+          {% set erw = states('sensor.mtec_erwartete_speicherladung') | float(0) %}
+          {% set kap = states('input_number.mtec_speicherkapazitaet') | float(10) %}
+          {% set normal = states('input_number.mtec_normale_entladegrenze') | float(20) %}
+          {% set reserve = states('input_number.mtec_notstrom_reserve_soc') | float(90) %}
+          {% set ziel = ((100 - erw / kap * 100) / 5) | round(0, 'ceil') * 5 %}
+          {{ [[ziel, normal] | max, reserve] | min | int }}
+        availability: "{{ has_value('sensor.mtec_erwartete_speicherladung') }}"
+        attributes:
+          haltetag: >
+            {{ states('sensor.mtec_ziel_entladegrenze') | float(0) >= states('input_number.mtec_notstrom_reserve_soc') | float(90) }}
+          grund: >
+            {% set p = states('sensor.mtec_pv_prognose_naechster_ladetag') | float(0) %}
+            {% set erw = states('sensor.mtec_erwartete_speicherladung') | float(0) %}
+            {% set kap = states('input_number.mtec_speicherkapazitaet') | float(10) %}
+            {% set tag = state_attr('sensor.mtec_pv_prognose_naechster_ladetag', 'tag') or 'morgen' %}
+            {% set t = (tag | capitalize) ~ ' ' ~ (p | round(1) | string | replace('.', ',')) ~ ' kWh PV erwartet' %}
+            {% if erw <= 0 %}{{ t }}, das reicht nicht zum Laden: Speicher wird gehalten.
+            {% elif erw >= kap %}{{ t }}, der Speicher wird sicher voll: normale Entladung.
+            {% else %}{{ t }}, davon ca. {{ erw | round(1) | string | replace('.', ',') }} kWh für den Speicher: so weit darf er entladen werden.{% endif %}
+
+# ---------------------------------------------------------------------------
+# Automationen
+# ---------------------------------------------------------------------------
+automation:
+  - id: mtec_notstrom_reserve
+    alias: "MTec: Notstrom-Reserve"
+    description: >-
+      Stellt die Entladegrenze am Netz nach der PV-Prognose ein. Sperrklinke: Die Grenze steigt
+      mit dem SOC (auf 5 % abgerundet), aber nie darüber, und fällt nur, wenn das Ziel sinkt
+      oder der SOC mehr als 3 % unter der Grenze liegt (z. B. nach einem Stromausfall).
+      Beim Ausschalten der Automatik zurück auf die normale Entladegrenze.
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: state
+        entity_id: sensor.mtec_ziel_entladegrenze
+        id: aenderung
+      - trigger: state
+        entity_id: sensor.mtec_ladezustand_der_batterie
+        for: {minutes: 1}
+        id: aenderung
+      - trigger: state
+        entity_id:
+          - input_number.mtec_normale_entladegrenze
+          - input_number.mtec_notstrom_reserve_soc
+        id: aenderung
+      - trigger: state
+        entity_id: input_boolean.mtec_notstrom_reserve_automatisch
+        id: schalter
+      - trigger: time_pattern
+        minutes: "/15"
+        id: aenderung
+      - trigger: homeassistant
+        event: start
+        id: aenderung
+    conditions:
+      - "{{ has_value('sensor.mtec_ladezustand_der_batterie') and has_value('number.mtec_entladegrenze_am_netz_einstellung') }}"
+      - or:
+          - condition: state
+            entity_id: input_boolean.mtec_notstrom_reserve_automatisch
+            state: "on"
+          - condition: trigger
+            id: schalter
+    actions:
+      - variables:
+          normal: "{{ states('input_number.mtec_normale_entladegrenze') | int(20) }}"
+          ist: "{{ states('number.mtec_entladegrenze_am_netz_einstellung') | int(0) }}"
+          soll: >
+            {% if is_state('input_boolean.mtec_notstrom_reserve_automatisch', 'on') %}
+              {% set soc = states('sensor.mtec_ladezustand_der_batterie') | float(0) %}
+              {% set ziel = states('sensor.mtec_ziel_entladegrenze') | float(normal) %}
+              {% set stufe = (soc / 5) | round(0, 'floor') * 5 %}
+              {% set basis = [ist, stufe] | max if soc >= ist - 3 else stufe %}
+              {{ [normal, [ziel, basis] | min] | max | int }}
+            {% else %}{{ normal }}{% endif %}
+      - alias: Nur schreiben, wenn sich der Wert ändert
+        condition: template
+        value_template: "{{ soll != ist }}"
+      - action: number.set_value
+        target:
+          entity_id: number.mtec_entladegrenze_am_netz_einstellung
+        data:
+          value: "{{ soll }}"
+      - action: logbook.log
+        data:
+          name: MTec Notstrom-Reserve
+          entity_id: number.mtec_entladegrenze_am_netz_einstellung
+          message: >-
+            Entladegrenze {{ ist }} % → {{ soll }} %.
+            {{ state_attr('sensor.mtec_ziel_entladegrenze', 'grund') if is_state('input_boolean.mtec_notstrom_reserve_automatisch', 'on') else 'Automatik aus.' }}
+
+  - id: mtec_reserve_aus_dem_netz_laden
+    alias: "MTec: Reserve aus dem Netz laden"
+    description: >-
+      Lädt den Speicher nachts (00:00–06:00) aus dem Netz bis "MTec Netzladen bis SOC", wenn der
+      Schalter "MTec Reserve aus dem Netz laden" und die Automatik an sind und der kommende Tag
+      ein Haltetag ist. Laden über den Manuellen Modus (Register 50000 = 771) mit negativer
+      Batterieleistung, danach zurück in den Allgemeinen Modus.
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+      - trigger: time
+        at: ["00:00:30", "06:00:00"]
+      - trigger: state
+        entity_id:
+          - input_boolean.mtec_reserve_aus_dem_netz_laden
+          - input_boolean.mtec_notstrom_reserve_automatisch
+          - input_number.mtec_netzladen_bis_soc
+          - sensor.mtec_ziel_entladegrenze
+      - trigger: numeric_state
+        entity_id: sensor.mtec_ladezustand_der_batterie
+        above: 0
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - "{{ has_value('sensor.mtec_ladezustand_der_batterie') }}"
+    actions:
+      - variables:
+          aktiv: "{{ is_state('input_boolean.mtec_netzladen_aktiv', 'on') }}"
+          soc: "{{ states('sensor.mtec_ladezustand_der_batterie') | float(0) }}"
+          bis: "{{ states('input_number.mtec_netzladen_bis_soc') | float(50) }}"
+          leistung: "{{ states('input_number.mtec_netzladeleistung') | int(3000) }}"
+          laden_soll: >
+            {{ is_state('input_boolean.mtec_reserve_aus_dem_netz_laden', 'on')
+               and is_state('input_boolean.mtec_notstrom_reserve_automatisch', 'on')
+               and is_state_attr('sensor.mtec_ziel_entladegrenze', 'haltetag', true)
+               and now().hour < 6
+               and soc < (bis if aktiv else bis - 2) }}
+      - choose:
+          - alias: Netzladen starten
+            conditions: "{{ laden_soll and not aktiv }}"
+            sequence:
+              - action: input_boolean.turn_on
+                target: {entity_id: input_boolean.mtec_netzladen_aktiv}
+              - action: number.set_value
+                target: {entity_id: number.mtec_max_einspeisung_wr}
+                data: {value: 12000}
+              - action: number.set_value
+                target: {entity_id: number.mtec_max_netzbezug_wr}
+                data: {value: -12000}
+              - action: number.set_value
+                target: {entity_id: number.mtec_batterieleistung_soll}
+                data: {value: "{{ -leistung }}"}
+              - action: select.select_option
+                target: {entity_id: select.mtec_betriebsmodus}
+                data: {option: Manueller Modus}
+              # Benachrichtigung: gern durch notify.mobile_app_<dein_handy> ersetzen
+              - action: persistent_notification.create
+                data:
+                  notification_id: mtec_netzladen
+                  title: M-Tec lädt Reserve aus dem Netz
+                  message: >-
+                    SOC {{ soc | round(0) }} %, Ziel {{ bis | round(0) }} %, {{ leistung }} W.
+                    {{ state_attr('sensor.mtec_ziel_entladegrenze', 'grund') }}
+          - alias: Netzladen beenden
+            conditions: "{{ aktiv and not laden_soll }}"
+            sequence:
+              - action: select.select_option
+                target: {entity_id: select.mtec_betriebsmodus}
+                data: {option: Allgemeiner Modus}
+              - action: number.set_value
+                target: {entity_id: number.mtec_batterieleistung_soll}
+                data: {value: 0}
+              - action: input_boolean.turn_off
+                target: {entity_id: input_boolean.mtec_netzladen_aktiv}
+              - action: persistent_notification.create
+                data:
+                  notification_id: mtec_netzladen
+                  title: M-Tec Netzladen beendet
+                  message: "SOC {{ states('sensor.mtec_ladezustand_der_batterie') | round(0) }} %, zurück im Allgemeinen Modus."
