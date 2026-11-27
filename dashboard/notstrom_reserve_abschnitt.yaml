@@ -63,6 +63,8 @@ cards:
         name: Netzladen bis
       - entity: input_number.mtec_netzladeleistung
         name: Netzladeleistung
+      - entity: input_number.mtec_pv_trefferquote
+        name: PV-Trefferquote gestern (Schneebremse unter 50 %)
       - entity: automation.mtec_notstrom_reserve
         name: Automation Reserve
       - entity: automation.mtec_reserve_aus_dem_netz_laden
@@ -73,7 +75,8 @@ cards:
       ### So funktioniert's
 
       **Automatik** (normal immer an)
-      - Schaut auf die PV-Prognose für den nächsten Ladetag (vor 12 Uhr heute, danach morgen).
+      - Schaut auf die PV-Prognose für den nächsten Ladetag (bis Mittag heute, danach oder wenn der Akku schon voll war: morgen).
+      - Kam gestern weniger als die Hälfte der Prognose (Schnee?), wird die Prognose gekürzt.
       - *Erwartete Ladung* = Prognose − *Verbrauch tagsüber*.
       - Reicht die PV nicht zum Laden → Speicher wird auf **Halten auf** gehalten.
       - Reicht sie → er darf nur so weit entladen, wie die PV ihn wieder füllt.

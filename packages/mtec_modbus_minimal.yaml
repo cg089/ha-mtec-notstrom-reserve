@@ -2,7 +2,7 @@
 #
 # Nur nötig, wenn du den Wechselrichter noch NICHT per Modbus in Home Assistant hast.
 # Hast du schon einen Modbus-Hub für den M-Tec, lege KEINEN zweiten an (der Wechselrichter
-# verträgt meist nur eine Verbindung), sondern übernimm die sechs Sensoren unten in deinen Hub
+# verträgt meist nur eine Verbindung), sondern übernimm die sieben Sensoren unten in deinen Hub
 # und trage dessen Namen in mtec_steuerung.yaml bei "hub:" ein.
 #
 # Registerangaben: "GEN3-M-TEC Hybrid Inverter MODBUS RTU Protocol" (Version 00.04).
@@ -88,3 +88,17 @@ modbus:
         device_class: power
         state_class: measurement
         scan_interval: 60
+
+      # Für die Schneebremse (PV-Trefferquote): tatsächliche PV-Erzeugung heute
+      - name: MTec PV-Erzeugung heute              # 11018, Tageserzeugung PV in 0,1 kWh
+        unique_id: mtec_nr_pv_energy_today
+        slave: 252
+        address: 11018
+        input_type: holding
+        data_type: uint32
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: kWh
+        device_class: energy
+        state_class: total_increasing
+        scan_interval: 300

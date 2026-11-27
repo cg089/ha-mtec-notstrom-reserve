@@ -1,0 +1,27 @@
+{#- M-TEC Notstrom-Reserve: Makros für packages/mtec_notstrom_reserve.yaml
+    Nach /config/custom_templates/ kopieren (Ordner ggf. anlegen). -#}
+
+{#- Welcher Tag ist der "nächste Ladetag"?
+    'heute' bis zum Sonnenhöchststand (sun.sun, Attribut next_noon), außer der Speicher war heute schon
+    voll (>= 98 %); sonst 'morgen'. voll_am: Datum (JJJJ-MM-TT), an dem der Speicher zuletzt voll war. -#}
+{%- macro mtec_ladetag(voll_am) -%}
+  {%- set noon = state_attr('sun.sun', 'next_noon') -%}
+  {%- set vor_mittag = noon is not none and (as_datetime(noon) | as_local).date() == now().date() -%}
+  {%- set voll = states('sensor.mtec_ladezustand_der_batterie') | float(0) >= 98 or voll_am == (now().date() | string) -%}
+  {{- 'heute' if vor_mittag and not voll else 'morgen' -}}
+{%- endmacro -%}
+
+{#- Erste verfügbare Prognose-Entität für den Tag ('heute'/'morgen'), leer wenn keine.
+    ANPASSEN, falls deine Entitäten anders heißen (Solcast benennt sie je nach HA-Sprache). -#}
+{%- macro mtec_prognose_quelle(tag) -%}
+  {%- set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
+      if tag == 'heute' else
+      ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] -%}
+  {{- (quellen | select('has_value') | list + ['']) | first -}}
+{%- endmacro -%}
+
+{#- Korrekturfaktor aus der Trefferquote von gestern: unter 50 % wird die Prognose damit gekürzt, sonst 1. -#}
+{%- macro mtec_korrekturfaktor() -%}
+  {%- set q = states('input_number.mtec_pv_trefferquote') | float(100) -%}
+  {{- (q / 100 if q < 50 else 1) | round(2) -}}
+{%- endmacro -%}

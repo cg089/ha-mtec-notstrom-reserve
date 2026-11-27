@@ -72,6 +72,16 @@ input_number:
     mode: box
     unit_of_measurement: W
     icon: mdi:flash
+  mtec_pv_trefferquote:
+    # Wird jeden Abend von "MTec: PV-Trefferquote merken" gesetzt; von Hand auf 100 setzen,
+    # wenn z. B. der Schnee von den Modulen ist und die Bremse sofort weg soll.
+    name: MTec PV-Trefferquote
+    min: 0
+    max: 100
+    step: 1
+    mode: box
+    unit_of_measurement: "%"
+    icon: mdi:snowflake-alert
 
 # Einmal nach der Installation ausführen: setzt sinnvolle Startwerte.
 script:
@@ -97,6 +107,9 @@ script:
       - action: input_number.set_value
         target: {entity_id: input_number.mtec_netzladeleistung}
         data: {value: 3000}
+      - action: input_number.set_value
+        target: {entity_id: input_number.mtec_pv_trefferquote}
+        data: {value: 100}
 
 # ---------------------------------------------------------------------------
 # Sensoren
@@ -104,38 +117,42 @@ script:
 template:
   - sensor:
       - name: "MTec PV-Prognose nächster Ladetag"
-        # Vor 12 Uhr zählt der heutige Tag, danach der morgige.
-        # Es wird die erste verfügbare Quelle aus der Liste genommen (ANPASSEN, falls deine
-        # Entitäten anders heißen; Solcast benennt sie je nach HA-Sprache deutsch oder englisch).
+        # Ladetag: heute bis zum Sonnenhöchststand, außer der Speicher war heute schon voll; sonst morgen.
+        # Prognosequelle und Ladetag kommen aus custom_templates/mtec_notstrom.jinja.
+        # Lag die PV gestern unter 50 % der Prognose (z. B. Schnee), wird die Prognose mit diesem Faktor gekürzt.
         unique_id: mtec_pv_prognose_naechster_ladetag
         default_entity_id: sensor.mtec_pv_prognose_naechster_ladetag
         icon: mdi:solar-power-variant
         unit_of_measurement: "kWh"
         device_class: energy
         state: >
-          {% set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
-             if now().hour < 12 else
-             ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] %}
-          {% set q = quellen | select('has_value') | list %}
-          {{ states(q[0]) | float(0) | round(1) if q else none }}
+          {% from 'mtec_notstrom.jinja' import mtec_ladetag, mtec_prognose_quelle, mtec_korrekturfaktor %}
+          {% set q = mtec_prognose_quelle(mtec_ladetag(this.attributes.voll_am | default(''))) %}
+          {{ (states(q) | float(0) * mtec_korrekturfaktor() | float(1)) | round(1) if q else none }}
         availability: >
-          {% set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
-             if now().hour < 12 else
-             ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] %}
-          {{ quellen | select('has_value') | list | count > 0 }}
+          {% from 'mtec_notstrom.jinja' import mtec_ladetag, mtec_prognose_quelle %}
+          {{ mtec_prognose_quelle(mtec_ladetag(this.attributes.voll_am | default(''))) != '' }}
         attributes:
-          tag: "{{ 'heute' if now().hour < 12 else 'morgen' }}"
+          tag: >
+            {% from 'mtec_notstrom.jinja' import mtec_ladetag %}
+            {{ mtec_ladetag(this.attributes.voll_am | default('')) }}
+          voll_am: >
+            {{ now().date() | string if states('sensor.mtec_ladezustand_der_batterie') | float(0) >= 98
+               else this.attributes.voll_am | default('') }}
           quelle: >
-            {% set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
-               if now().hour < 12 else
-               ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] %}
-            {{ (quellen | select('has_value') | list + ['keine']) | first }}
+            {% from 'mtec_notstrom.jinja' import mtec_ladetag, mtec_prognose_quelle %}
+            {{ mtec_prognose_quelle(mtec_ladetag(this.attributes.voll_am | default(''))) or 'keine' }}
+          roh: >
+            {% from 'mtec_notstrom.jinja' import mtec_ladetag, mtec_prognose_quelle %}
+            {% set q = mtec_prognose_quelle(mtec_ladetag(this.attributes.voll_am | default(''))) %}
+            {{ states(q) | float(0) | round(1) if q else none }}
+          korrekturfaktor: >
+            {% from 'mtec_notstrom.jinja' import mtec_korrekturfaktor %}
+            {{ mtec_korrekturfaktor() | float(1) }}
           pessimistisch: >
-            {% set quellen = ['sensor.solcast_pv_forecast_prognose_heute', 'sensor.solcast_pv_forecast_forecast_today', 'sensor.energy_production_today']
-               if now().hour < 12 else
-               ['sensor.solcast_pv_forecast_prognose_morgen', 'sensor.solcast_pv_forecast_forecast_tomorrow', 'sensor.energy_production_tomorrow'] %}
-            {% set q = quellen | select('has_value') | list %}
-            {{ state_attr(q[0], 'estimate10') if q else none }}
+            {% from 'mtec_notstrom.jinja' import mtec_ladetag, mtec_prognose_quelle %}
+            {% set q = mtec_prognose_quelle(mtec_ladetag(this.attributes.voll_am | default(''))) %}
+            {{ state_attr(q, 'estimate10') if q else none }}
 
       - name: "MTec erwartete Speicherladung"
         # PV-Prognose abzüglich Verbrauch tagsüber, höchstens die Speichergröße
@@ -173,7 +190,9 @@ template:
             {% set erw = states('sensor.mtec_erwartete_speicherladung') | float(0) %}
             {% set kap = states('input_number.mtec_speicherkapazitaet') | float(10) %}
             {% set tag = state_attr('sensor.mtec_pv_prognose_naechster_ladetag', 'tag') or 'morgen' %}
-            {% set t = (tag | capitalize) ~ ' ' ~ (p | round(1) | string | replace('.', ',')) ~ ' kWh PV erwartet' %}
+            {% set f = state_attr('sensor.mtec_pv_prognose_naechster_ladetag', 'korrekturfaktor') | float(1) %}
+            {% set t = (tag | capitalize) ~ ' ' ~ (p | round(1) | string | replace('.', ',')) ~ ' kWh PV erwartet'
+               ~ (' (Prognose auf ' ~ (f * 100) | round(0) | int ~ ' % gekürzt, gestern kam weniger als die Hälfte – Schnee?)' if f < 1 else '') %}
             {% if erw <= 0 %}{{ t }}, das reicht nicht zum Laden: Speicher wird gehalten.
             {% elif erw >= kap %}{{ t }}, der Speicher wird sicher voll: normale Entladung.
             {% else %}{{ t }}, davon ca. {{ erw | round(1) | string | replace('.', ',') }} kWh für den Speicher: so weit darf er entladen werden.{% endif %}
@@ -182,6 +201,39 @@ template:
 # Automationen
 # ---------------------------------------------------------------------------
 automation:
+  - id: mtec_pv_trefferquote_merken
+    alias: "MTec: PV-Trefferquote merken"
+    description: >-
+      Speichert jeden Abend, wie viel Prozent der Tagesprognose tatsächlich erzeugt wurde. Unter 50 %
+      kürzt "MTec PV-Prognose nächster Ladetag" die Prognose mit diesem Faktor (z. B. Schnee auf den
+      Modulen, den keine Prognose kennt). Bei Prognosen unter 3 kWh bleibt der alte Wert stehen.
+    mode: single
+    triggers:
+      - trigger: time
+        at: "23:55:00"
+    variables:
+      # ANPASSEN, falls deine Entitäten anders heißen
+      ist_entity: sensor.mtec_pv_erzeugung_heute
+      prognose_entity: >
+        {% from 'mtec_notstrom.jinja' import mtec_prognose_quelle %}{{ mtec_prognose_quelle('heute') }}
+    conditions:
+      - condition: template
+        value_template: >
+          {{ prognose_entity != '' and has_value(ist_entity) and states(prognose_entity) | float(0) > 3 }}
+    actions:
+      - action: input_number.set_value
+        target: {entity_id: input_number.mtec_pv_trefferquote}
+        data:
+          value: >
+            {{ [100, (states(ist_entity) | float(0) / states(prognose_entity) | float(1) * 100) | round(0)] | min }}
+      - action: logbook.log
+        data:
+          name: MTec PV-Trefferquote
+          entity_id: input_number.mtec_pv_trefferquote
+          message: >
+            {{ states(ist_entity) }} kWh erzeugt bei {{ states(prognose_entity) | float(0) | round(1) }} kWh Prognose
+            = {{ states('input_number.mtec_pv_trefferquote') | int }} %
+
   - id: mtec_notstrom_reserve
     alias: "MTec: Notstrom-Reserve"
     description: >-
